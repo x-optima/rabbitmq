@@ -1,0 +1,76 @@
+# Запускаем командой ansible-playbook -i hosts.ini playbook2.yml
+---
+- name: Подготовка к кластеризации
+  hosts: rabbitmq_nodes
+  become: yes
+  gather_facts: no
+  vars:
+    rabbitmq_hosts_entries:
+      rabbit1: "93.77.189.93 rabbit1"
+      rabbit2: "93.77.187.84 rabbit2"
+    rabbitmq_erlang_cookie: "SecretRabbitCookie2026!"
+    
+  tasks:
+    - name: Добавить записи hosts
+      lineinfile:
+        path: /etc/hosts
+        line: "{{ item }}"
+        state: present
+      loop: "{{ rabbitmq_hosts_entries.values() }}"
+
+    - name: Синхронизировать Erlang cookie
+      copy:
+        content: "{{ rabbitmq_erlang_cookie }}"
+        dest: /var/lib/rabbitmq/.erlang.cookie
+        owner: rabbitmq
+        group: rabbitmq
+        mode: '0400'
+      notify: restart rabbitmq
+
+  handlers:
+    - name: restart rabbitmq
+      service:
+        name: rabbitmq-server
+        state: restarted
+
+- name: Кластеризация RabbitMQ
+  hosts: rabbitmq_nodes
+  become: yes
+  serial: 1
+  
+  tasks:
+    - name: Проверка пинга rabbit1
+      ping:
+      delegate_to: "{{ groups['rabbitmq_nodes'][0] }}"
+
+    - name: Остановить RabbitMQ app на rabbit2
+      shell: sudo rabbitmqctl stop_app
+      when: inventory_hostname == "{{ groups['rabbitmq_nodes'][1] }}"
+      ignore_errors: yes
+
+    - name: Reset RabbitMQ на rabbit2
+      shell: sudo rabbitmqctl reset
+      when: inventory_hostname == "{{ groups['rabbitmq_nodes'][1] }}"
+      ignore_errors: yes
+
+    - name: Присоединить rabbit2 к кластеру rabbit1
+      shell: sudo rabbitmqctl join_cluster rabbit@rabbit1
+      when: inventory_hostname == "{{ groups['rabbitmq_nodes'][1] }}"
+
+    - name: Запустить RabbitMQ app
+      shell: sudo rabbitmqctl start_app
+
+- name: Создать HA политику
+  hosts: rabbitmq_nodes[0]
+  become: yes
+  tasks:
+    - name: Создать ha-all политику
+      shell: sudo rabbitmqctl set_policy ha-all "^" '{"ha-mode":"all","ha-sync-mode":"automatic"}' --apply-to queues
+      register: ha_policy
+      changed_when: "'set' in ha_policy.stdout"
+
+    - name: Скачать rabbitmqadmin
+      get_url:
+        url: "http://{{ ansible_host }}:15672/cli/rabbitmqadmin"
+        dest: /usr/local/bin/rabbitmqadmin
+        mode: '0755'

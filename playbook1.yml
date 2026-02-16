@@ -1,0 +1,64 @@
+# Запускаем командой ansible-playbook -i hosts.ini playbook1.yml
+---
+- name: Установка RabbitMQ + Management
+  hosts: rabbitmq_nodes
+  become: yes
+  gather_facts: yes
+  
+  tasks:
+    - name: Обновление apt
+      apt:
+        update_cache: yes
+
+    - name: Установка RabbitMQ
+      apt:
+        name: rabbitmq-server
+        state: present
+        update_cache: yes
+
+    - name: Запуск RabbitMQ
+      systemd:
+        name: rabbitmq-server
+        state: started
+        enabled: yes
+
+    - name: Ожидание AMQP порта
+      wait_for:
+        port: 5672
+        delay: 5
+        timeout: 30
+
+    - name: Включение Management Plugin
+      rabbitmq_plugin:
+        names: rabbitmq_management
+        state: enabled
+      notify: restart rabbitmq
+
+    - name: Ожидание Management UI
+      wait_for:
+        port: 15672
+        delay: 10
+        timeout: 60
+
+    - name: Скачивание rabbitmqadmin
+      get_url:
+        url: "http://localhost:15672/cli/rabbitmqadmin"
+        dest: /usr/local/bin/rabbitmqadmin
+        mode: '0755'
+
+    - name: Создание admin пользователя
+      rabbitmq_user:
+        user: admin
+        password: admin123
+        state: present
+        tags: administrator
+        vhost: /
+        configure_priv: .*
+        write_priv: .*
+        read_priv: .*
+
+  handlers:
+    - name: restart rabbitmq
+      systemd:
+        name: rabbitmq-server
+        state: restarted
